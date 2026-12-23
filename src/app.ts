@@ -8,11 +8,14 @@ import Fastify, {
 } from "fastify";
 import type { Redis } from "ioredis";
 import { createAuthenticator } from "./auth.js";
+import { createDailyBudget, type Reservation } from "./budget.js";
 import { cacheKey, createResponseCache, recordStream, type CachedResponse } from "./cache.js";
 import type { Config } from "./config.js";
 import { GatewayError, invalidRequest } from "./errors.js";
 import { createCacheMetrics } from "./metrics.js";
+import { costNanoUsd, estimateUsage, findPrice, readUsage, type Usage } from "./pricing.js";
 import { createRateLimiter } from "./rate-limit.js";
+import { readStreamUsage, requestStreamUsage, wantsStreamUsage } from "./stream-usage.js";
 import { callChatCompletions } from "./upstream.js";
 
 declare module "fastify" {
@@ -30,11 +33,19 @@ export interface AppDeps {
 // 이미지를 base64로 넣는 요청도 받을 수 있는 크기.
 const BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 
+const NO_USAGE: Usage = { promptTokens: 0, completionTokens: 0 };
+
+interface ChatRequest {
+  model: string;
+  messages: unknown[];
+}
+
 export function buildApp({ config, redis, logger = false }: AppDeps) {
   const app = Fastify({ logger, bodyLimit: BODY_LIMIT_BYTES });
   const authenticate = createAuthenticator(config.clientKeys);
   const takeToken = createRateLimiter(redis, config.rateLimit);
   const cache = createResponseCache(redis, config.cacheTtlSeconds);
+  const budget = createDailyBudget(redis, config.dailyBudgetNanoUsd);
   const cacheMetrics = createCacheMetrics();
 
   app.decorateRequest("clientName", "");
@@ -76,6 +87,49 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
     } catch (error) {
       request.log.warn({ err: error }, "cache write failed");
     }
+  }
+
+  /**
+   * 예상 비용을 미리 잡아 두고, 실제 비용으로 바꾸는 함수를 돌려준다.
+   * 그 함수를 부르지 않으면 예상 비용이 그대로 쓴 비용으로 남는다.
+   */
+  async function reserveBudget(request: FastifyRequest, reply: FastifyReply, payload: ChatRequest) {
+    const unlimited = async (_: Usage) => {};
+    if (config.dailyBudgetNanoUsd === 0) return unlimited;
+
+    const price = findPrice(config.modelPrices, payload.model);
+    if (!price) {
+      throw invalidRequest(`No price is configured for model '${payload.model}'`);
+    }
+    const estimate = costNanoUsd(price, estimateUsage(payload));
+    let reservation: Reservation;
+    try {
+      reservation = await budget.reserve(request.clientName, estimate);
+    } catch (error) {
+      // 요청 제한과 같은 기준: Redis 장애가 AI 호출 전체의 장애가 되지 않게 한다.
+      request.log.warn({ err: error }, "budget unavailable, letting the request through");
+      return unlimited;
+    }
+    if (!reservation.allowed) {
+      reply.header("retry-after", reservation.retryAfterSeconds);
+      // 자정까지 풀리지 않으므로 OpenAI SDK가 바로 다시 시도하지 않게 한다.
+      reply.header("x-should-retry", "false");
+      throw new GatewayError(
+        429,
+        "insufficient_quota",
+        "daily_budget_exceeded",
+        "This request would exceed the daily budget of this API key",
+      );
+    }
+
+    const { day } = reservation;
+    return async (usage: Usage) => {
+      try {
+        await budget.adjust(request.clientName, day, costNanoUsd(price, usage) - estimate);
+      } catch (error) {
+        request.log.warn({ err: error }, "could not settle the cost, keeping the estimate");
+      }
+    };
   }
 
   app.setNotFoundHandler((request, reply) => {
@@ -149,6 +203,8 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
         if (!reply.raw.writableFinished) client.abort();
       });
 
+      const settle = await reserveBudget(request, reply, payload);
+
       const startedAt = performance.now();
       const result = await callChatCompletions(
         {
@@ -156,9 +212,16 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
           apiKey: config.upstreamApiKey,
           timeoutMs: config.upstreamTimeoutMs,
         },
-        payload,
+        requestStreamUsage(payload),
         client.signal,
-      );
+      ).catch(async (error) => {
+        // 답을 만들던 중에 끊었거나 시간이 넘었으면 비용이 들었을 수 있으므로 예약을 남긴다.
+        const mayBeBilled =
+          client.signal.aborted ||
+          (error instanceof GatewayError && error.code === "upstream_timeout");
+        if (!mayBeBilled) await settle(NO_USAGE);
+        throw error;
+      });
       request.log.info(
         {
           client: request.clientName,
@@ -173,15 +236,24 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
       if (result.retryAfter) reply.header("retry-after", result.retryAfter);
       const { contentType } = result;
       const store = policy.write && result.status === 200;
+      if (result.status !== 200) await settle(NO_USAGE);
       if (typeof result.body === "string") {
+        const usage = result.status === 200 ? parseUsage(result.body) : undefined;
+        if (usage) await settle(usage);
         if (store) await writeCache(request, key, { contentType, body: result.body });
         return reply.send(result.body);
       }
 
       reply.header("cache-control", "no-cache");
+      const answer = readStreamUsage(result.body, {
+        hideUsage: !wantsStreamUsage(payload),
+        onEnd: async (usage) => {
+          if (usage) await settle(usage);
+        },
+      });
       const stream = store
-        ? recordStream(result.body, (body) => writeCache(request, key, { contentType, body }))
-        : result.body;
+        ? recordStream(answer, (body) => writeCache(request, key, { contentType, body }))
+        : answer;
       return reply.send(Readable.fromWeb(stream as NodeReadableStream<Uint8Array>));
     },
   );
@@ -197,7 +269,7 @@ function cachePolicy(cacheControl: string | undefined, ttlSeconds: number) {
 }
 
 /** 게이트웨이가 쓰는 필드만 확인하고, 나머지 필드는 AI 서버가 판단하도록 그대로 넘긴다. */
-function validateChatRequest(body: unknown): { model: string; messages: unknown[] } {
+function validateChatRequest(body: unknown): ChatRequest {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw invalidRequest("Request body must be a JSON object");
   }
@@ -208,5 +280,13 @@ function validateChatRequest(body: unknown): { model: string; messages: unknown[
   if (!Array.isArray(messages) || messages.length === 0) {
     throw invalidRequest("'messages' must be a non-empty array");
   }
-  return body as { model: string; messages: unknown[] };
+  return body as ChatRequest;
+}
+
+function parseUsage(body: string): Usage | undefined {
+  try {
+    return readUsage(JSON.parse(body));
+  } catch {
+    return undefined;
+  }
 }

@@ -1,3 +1,4 @@
+import { NANO_PER_USD, type ModelPrices } from "./pricing.js";
 import type { RateLimit } from "./rate-limit.js";
 
 export interface ClientKey {
@@ -17,11 +18,20 @@ export interface Config {
   rateLimit: RateLimit;
   /** 0이면 캐시를 쓰지 않는다. */
   cacheTtlSeconds: number;
+  /** 키마다 하루에 쓸 수 있는 비용(나노달러). 0이면 제한하지 않는다. */
+  dailyBudgetNanoUsd: number;
+  modelPrices: ModelPrices;
 }
 
 type Env = Record<string, string | undefined>;
 
 export function loadConfig(env: Env = process.env): Config {
+  const dailyBudgetUsd = amount(env.DAILY_BUDGET_USD || "0", "DAILY_BUDGET_USD");
+  const dailyBudgetNanoUsd = Math.round(dailyBudgetUsd * NANO_PER_USD);
+  const modelPrices = parseModelPrices(env.MODEL_PRICES);
+  if (dailyBudgetUsd > 0 && Object.keys(modelPrices).length === 0) {
+    throw new Error("MODEL_PRICES is required when DAILY_BUDGET_USD is set");
+  }
   return {
     port: positiveInt(env, "PORT", 8080),
     redisUrl: env.REDIS_URL || "redis://127.0.0.1:6379",
@@ -34,6 +44,8 @@ export function loadConfig(env: Env = process.env): Config {
       burst: positiveInt(env, "RATE_LIMIT_BURST", 20),
     },
     cacheTtlSeconds: integer(env, "CACHE_TTL_SECONDS", 3_600, 0),
+    dailyBudgetNanoUsd,
+    modelPrices,
   };
 }
 
@@ -55,6 +67,30 @@ function parseClientKeys(raw: string): ClientKey[] {
     keys.add(key);
     return { name, key };
   });
+}
+
+/** "모델=입력:출력"을 쉼표로 구분한다. 모델 이름에는 ":"이 들어갈 수 있다. */
+function parseModelPrices(raw: string | undefined): ModelPrices {
+  if (!raw) return {};
+  return Object.fromEntries(
+    raw.split(",").map((entry) => {
+      const match = /^(.+)=([^=:]+):([^=:]+)$/.exec(entry.trim());
+      if (!match) throw new Error(`MODEL_PRICES entry "${entry}" must look like "model=input:output"`);
+      const [, model, input, output] = match as unknown as [string, string, string, string];
+      return [
+        model.trim(),
+        { input: amount(input, "MODEL_PRICES"), output: amount(output, "MODEL_PRICES") },
+      ];
+    }),
+  );
+}
+
+function amount(raw: string, name: string): number {
+  const value = Number(raw);
+  if (!raw.trim() || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${name} must contain dollar amounts of at least 0`);
+  }
+  return value;
 }
 
 function required(env: Env, name: string): string {

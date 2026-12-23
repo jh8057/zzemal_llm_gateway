@@ -24,6 +24,8 @@ export async function startGateway(
     upstreamTimeoutMs: 5_000,
     rateLimit: { perMinute: 60_000, burst: 1_000 },
     cacheTtlSeconds: 60,
+    dailyBudgetNanoUsd: 0,
+    modelPrices: {},
     ...overrides,
   };
   const redis = createRedis(config.redisUrl, keyPrefix);
