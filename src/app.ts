@@ -9,6 +9,7 @@ import Fastify, {
 import type { Redis } from "ioredis";
 import { createAuthenticator } from "./auth.js";
 import { createDailyBudget, type Reservation } from "./budget.js";
+import { createCallLog, type CallRecord } from "./call-log.js";
 import { cacheKey, createResponseCache, recordStream, type CachedResponse } from "./cache.js";
 import type { Config } from "./config.js";
 import { GatewayError, invalidRequest } from "./errors.js";
@@ -33,6 +34,8 @@ export interface AppDeps {
 // 이미지를 base64로 넣는 요청도 받을 수 있는 크기.
 const BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 
+type ChatCall = Omit<CallRecord, "at" | "status" | "completed" | "latencyMs">;
+
 const NO_USAGE: Usage = { promptTokens: 0, completionTokens: 0 };
 
 interface ChatRequest {
@@ -48,7 +51,24 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
   const budget = createDailyBudget(redis, config.dailyBudgetNanoUsd);
   const cacheMetrics = createCacheMetrics();
 
+  const callLog = createCallLog(redis);
+
   app.decorateRequest("clientName", "");
+
+  async function recordCall(request: FastifyRequest, reply: FastifyReply, call: ChatCall) {
+    try {
+      await callLog.append({
+        ...call,
+        at: new Date().toISOString(),
+        status: reply.raw.headersSent ? reply.statusCode : null,
+        completed: reply.raw.writableFinished,
+        latencyMs: Math.round(reply.elapsedTime),
+      });
+    } catch (error) {
+      request.log.warn({ err: error }, "could not record the call");
+    }
+  }
+  app.addHook("onClose", () => callLog.flush());
 
   async function limitRate(request: FastifyRequest, reply: FastifyReply) {
     let result;
@@ -93,15 +113,18 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
    * 예상 비용을 미리 잡아 두고, 실제 비용으로 바꾸는 함수를 돌려준다.
    * 그 함수를 부르지 않으면 예상 비용이 그대로 쓴 비용으로 남는다.
    */
-  async function reserveBudget(request: FastifyRequest, reply: FastifyReply, payload: ChatRequest) {
-    const unlimited = async (_: Usage) => {};
+  async function reserveBudget(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    model: string,
+    estimate: number | null,
+  ) {
+    const unlimited = async (_actualCost: number) => {};
     if (config.dailyBudgetNanoUsd === 0) return unlimited;
 
-    const price = findPrice(config.modelPrices, payload.model);
-    if (!price) {
-      throw invalidRequest(`No price is configured for model '${payload.model}'`);
+    if (estimate === null) {
+      throw invalidRequest(`No price is configured for model '${model}'`);
     }
-    const estimate = costNanoUsd(price, estimateUsage(payload));
     let reservation: Reservation;
     try {
       reservation = await budget.reserve(request.clientName, estimate);
@@ -123,9 +146,9 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
     }
 
     const { day } = reservation;
-    return async (usage: Usage) => {
+    return async (actualCost: number) => {
       try {
-        await budget.adjust(request.clientName, day, costNanoUsd(price, usage) - estimate);
+        await budget.adjust(request.clientName, day, actualCost - estimate);
       } catch (error) {
         request.log.warn({ err: error }, "could not settle the cost, keeping the estimate");
       }
@@ -193,6 +216,18 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
       const outcome = cached ? "hit" : policy.read ? "miss" : "bypass";
       cacheMetrics.record(outcome);
       reply.header("x-cache", outcome.toUpperCase());
+      const call: ChatCall = {
+        client: request.clientName,
+        model: payload.model,
+        stream: (payload as { stream?: unknown }).stream === true,
+        cache: outcome,
+        promptTokens: null,
+        completionTokens: null,
+        costNanoUsd: 0,
+      };
+      // 응답이 끝난 뒤에 기록하므로 호출자는 기다리지 않는다.
+      // Fastify의 onResponse는 호출자가 도중에 끊으면 불리지 않아서 close를 쓴다.
+      reply.raw.once("close", () => void recordCall(request, reply, call));
       if (cached) {
         request.log.info({ client: request.clientName, model: payload.model }, "served from cache");
         return reply.header("content-type", cached.contentType).send(cached.body);
@@ -203,7 +238,17 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
         if (!reply.raw.writableFinished) client.abort();
       });
 
-      const settle = await reserveBudget(request, reply, payload);
+      const price = findPrice(config.modelPrices, payload.model);
+      const estimate = price ? costNanoUsd(price, estimateUsage(payload)) : null;
+      const adjustBudget = await reserveBudget(request, reply, payload.model, estimate);
+      call.costNanoUsd = estimate;
+      const settle = async (usage: Usage) => {
+        call.promptTokens = usage.promptTokens;
+        call.completionTokens = usage.completionTokens;
+        if (!price) return;
+        call.costNanoUsd = costNanoUsd(price, usage);
+        await adjustBudget(call.costNanoUsd);
+      };
 
       const startedAt = performance.now();
       const result = await callChatCompletions(

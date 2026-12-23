@@ -3,3 +3,11 @@ services:
     image: redis:7-alpine
     ports:
       - "127.0.0.1:6379:6379"
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: example-password
+      POSTGRES_DB: gateway
+    ports:
+      - "127.0.0.1:5432:5432"

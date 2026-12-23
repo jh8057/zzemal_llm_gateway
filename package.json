@@ -10,16 +10,20 @@
     "dev": "tsx watch --env-file=.env src/server.ts",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
+    "dev:worker": "tsx watch --env-file=.env src/worker.ts",
+    "start:worker": "node dist/worker.js",
     "fake-ai": "tsx fake-ai/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
     "fastify": "^5.12.10",
-    "ioredis": "^6.2.0"
+    "ioredis": "^6.2.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

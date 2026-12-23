@@ -23,6 +23,11 @@ export interface Config {
   modelPrices: ModelPrices;
 }
 
+export interface WorkerConfig {
+  redisUrl: string;
+  databaseUrl: string;
+}
+
 type Env = Record<string, string | undefined>;
 
 export function loadConfig(env: Env = process.env): Config {
@@ -34,7 +39,7 @@ export function loadConfig(env: Env = process.env): Config {
   }
   return {
     port: positiveInt(env, "PORT", 8080),
-    redisUrl: env.REDIS_URL || "redis://127.0.0.1:6379",
+    redisUrl: redisUrl(env),
     clientKeys: parseClientKeys(required(env, "GATEWAY_API_KEYS")),
     upstreamBaseUrl: required(env, "UPSTREAM_BASE_URL").replace(/\/+$/, ""),
     upstreamApiKey: required(env, "UPSTREAM_API_KEY"),
@@ -68,6 +73,12 @@ function parseClientKeys(raw: string): ClientKey[] {
     return { name, key };
   });
 }
+
+export function loadWorkerConfig(env: Env = process.env): WorkerConfig {
+  return { redisUrl: redisUrl(env), databaseUrl: required(env, "DATABASE_URL") };
+}
+
+const redisUrl = (env: Env) => env.REDIS_URL || "redis://127.0.0.1:6379";
 
 /** "모델=입력:출력"을 쉼표로 구분한다. 모델 이름에는 ":"이 들어갈 수 있다. */
 function parseModelPrices(raw: string | undefined): ModelPrices {

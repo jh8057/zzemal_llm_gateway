@@ -6,7 +6,7 @@ AI 호출 앞에 두는 LLM 게이트웨이. 기존 OpenAI SDK에서 주소와 �
 ```
 클라이언트 ──(게이트웨이 키)──▶ 게이트웨이 ──(AI 키)──▶ OpenAI 호환 AI 서버
                                   │
-                                Redis
+                                Redis ──(호출 기록)──▶ 워커 ──▶ PostgreSQL
 ```
 
 ## 로컬에서 실행
@@ -16,9 +16,10 @@ Node.js 22 이상과 Docker가 필요하다. 실제 AI 키 없이 가짜 AI 서�
 ```bash
 npm install
 cp .env.example .env
-docker compose up -d      # Redis
+docker compose up -d      # Redis, PostgreSQL
 npm run fake-ai           # 터미널 1: 가짜 AI 서버 (9090)
 npm run dev               # 터미널 2: 게이트웨이 (8080)
+npm run dev:worker        # 터미널 3: 호출 기록을 DB에 저장하는 워커
 ```
 
 ```bash
@@ -34,7 +35,7 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 ```bash
 npm run typecheck
-npm test                  # Redis가 떠 있어야 한다 (REDIS_URL로 주소 변경)
+npm test                  # Redis와 PostgreSQL이 떠 있어야 한다 (REDIS_URL, DATABASE_URL로 주소 변경)
 ```
 
 ## 주소
@@ -49,6 +50,21 @@ npm test                  # Redis가 떠 있어야 한다 (REDIS_URL로 주소 �
 응답의 `x-cache` 헤더로 캐시 결과(`HIT`, `MISS`, `BYPASS`)를 알 수 있다. 같은 질문에 새 답을 받으려면 `Cache-Control: no-cache`를, 답을 저장하지 않으려면 `Cache-Control: no-store`를 보낸다.
 
 429에는 세 종류가 있고 `error.code`로 구분한다. `rate_limit_exceeded`는 요청이 너무 잦은 것, `daily_budget_exceeded`는 오늘 비용 한도를 넘는 것, 그 외는 AI 서버가 보낸 것이다.
+
+## 호출 기록
+
+채팅 요청마다 `calls` 테이블에 한 줄이 남는다. 질문과 답의 내용은 저장하지 않는다. 요청 제한에 걸린 요청은 본문을 읽기 전에 거절하므로 남지 않는다.
+
+```sql
+-- 오늘(UTC) 키별 비용과 캐시 적중률
+SELECT client, count(*) AS calls, sum(cost_usd) AS cost_usd,
+       avg((cache = 'hit')::int) FILTER (WHERE cache <> 'bypass') AS hit_ratio
+FROM calls
+WHERE at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+GROUP BY client;
+```
+
+`cost_usd`가 0보다 큰데 토큰 수가 비어 있으면 예상 비용이다(도중에 끊긴 요청 등).
 
 ## 설계 메모
 
@@ -70,3 +86,7 @@ npm test                  # Redis가 떠 있어야 한다 (REDIS_URL로 주소 �
 - **비용은 나노달러 정수로 센다.** 소수를 계속 더하며 생기는 오차를 피한다. AI 제공자의 캐시 할인은 반영하지 않으므로 실제 청구액보다 크게 잡힐 수 있다.
 - **캐시에서 나온 답은 비용이 없다.** 한도를 다 써도 저장된 답은 계속 받을 수 있다.
 - **Redis가 죽으면 비용 한도도 걸리지 않는다.** 요청 제한과 같은 기준이다. 한도를 반드시 지켜야 한다면 AI 제공자 쪽 한도를 함께 건다.
+- **호출 기록은 응답이 끝난 뒤 Redis Streams에 넣는다.** DB가 느리거나 멈춰도 답이 늦어지지 않는다. DB에는 워커가 최대 100개씩 묶어서 저장한다.
+- **DB에 저장한 뒤에만 ACK한다.** 워커가 도중에 죽으면 30초 뒤 다른 워커가 `XAUTOCLAIM`으로 넘겨받는다. 같은 기록이 두 번 올 수 있으므로 스트림 ID를 기본 키로 삼아 한 줄만 남긴다.
+- **저장할 수 없는 기록은 `calls:dead`로 옮긴다.** PostgreSQL이 받지 않는 문자가 든 모델 이름 하나 때문에 뒤의 기록이 모두 막히지 않게 한다. DB 연결 오류는 옮기지 않고 다시 시도한다.
+- **기록보다 응답이 먼저다.** Redis가 죽어 있는 동안의 기록은 남지 않는다. 스트림은 약 10만 개까지만 보관하므로, 워커가 오래 멈추면 오래된 기록부터 사라진다.
