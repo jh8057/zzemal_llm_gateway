@@ -18,6 +18,7 @@ it("환경 변수를 읽고 기본값을 채운다", () => {
     upstreamBaseUrl: "http://ai.test/v1",
     upstreamApiKey: "upstream",
     upstreamTimeoutMs: 60_000,
+    rateLimit: { perMinute: 60, burst: 20 },
   });
 });
 

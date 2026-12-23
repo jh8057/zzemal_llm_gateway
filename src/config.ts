@@ -1,3 +1,5 @@
+import type { RateLimit } from "./rate-limit.js";
+
 export interface ClientKey {
   /** 로그와 지표에 남기는 이름. 키 값 자체는 어디에도 남기지 않는다. */
   name: string;
@@ -11,6 +13,8 @@ export interface Config {
   upstreamBaseUrl: string;
   upstreamApiKey: string;
   upstreamTimeoutMs: number;
+  /** 키마다 따로 적용한다. */
+  rateLimit: RateLimit;
 }
 
 type Env = Record<string, string | undefined>;
@@ -23,6 +27,10 @@ export function loadConfig(env: Env = process.env): Config {
     upstreamBaseUrl: required(env, "UPSTREAM_BASE_URL").replace(/\/+$/, ""),
     upstreamApiKey: required(env, "UPSTREAM_API_KEY"),
     upstreamTimeoutMs: positiveInt(env, "UPSTREAM_TIMEOUT_MS", 60_000),
+    rateLimit: {
+      perMinute: positiveInt(env, "RATE_LIMIT_PER_MINUTE", 60),
+      burst: positiveInt(env, "RATE_LIMIT_BURST", 20),
+    },
   };
 }
 

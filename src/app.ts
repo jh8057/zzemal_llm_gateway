@@ -1,10 +1,16 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import Fastify, { type FastifyError, type FastifyServerOptions } from "fastify";
+import Fastify, {
+  type FastifyError,
+  type FastifyReply,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from "fastify";
 import type { Redis } from "ioredis";
 import { createAuthenticator } from "./auth.js";
 import type { Config } from "./config.js";
 import { GatewayError, invalidRequest } from "./errors.js";
+import { createRateLimiter } from "./rate-limit.js";
 import { callChatCompletions } from "./upstream.js";
 
 declare module "fastify" {
@@ -25,8 +31,30 @@ const BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 export function buildApp({ config, redis, logger = false }: AppDeps) {
   const app = Fastify({ logger, bodyLimit: BODY_LIMIT_BYTES });
   const authenticate = createAuthenticator(config.clientKeys);
+  const takeToken = createRateLimiter(redis, config.rateLimit);
 
   app.decorateRequest("clientName", "");
+
+  async function limitRate(request: FastifyRequest, reply: FastifyReply) {
+    let result;
+    try {
+      result = await takeToken(request.clientName);
+    } catch (error) {
+      // 제한 장치가 고장 났다고 AI 호출까지 모두 막지는 않는다.
+      request.log.warn({ err: error }, "rate limiter unavailable, letting the request through");
+      return;
+    }
+    reply.header("x-ratelimit-limit-requests", config.rateLimit.burst);
+    reply.header("x-ratelimit-remaining-requests", result.remaining);
+    if (result.allowed) return;
+    reply.header("retry-after", Math.ceil(result.retryAfterMs / 1000));
+    throw new GatewayError(
+      429,
+      "rate_limit_error",
+      "rate_limit_exceeded",
+      "Gateway rate limit exceeded for this API key",
+    );
+  }
 
   app.setNotFoundHandler((request, reply) => {
     const error = invalidRequest(`Unknown route: ${request.method} ${request.url}`, 404);
@@ -63,9 +91,10 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
   app.post(
     "/v1/chat/completions",
     {
-      // 본문을 읽기 전에 키부터 확인한다.
-      onRequest: async (request) => {
+      // 본문을 읽기 전에 키와 요청 제한부터 확인한다.
+      onRequest: async (request, reply) => {
         request.clientName = authenticate(request.headers.authorization);
+        await limitRate(request, reply);
       },
     },
     async (request, reply) => {
