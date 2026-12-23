@@ -15,6 +15,8 @@ export interface Config {
   upstreamTimeoutMs: number;
   /** 키마다 따로 적용한다. */
   rateLimit: RateLimit;
+  /** 0이면 캐시를 쓰지 않는다. */
+  cacheTtlSeconds: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -31,6 +33,7 @@ export function loadConfig(env: Env = process.env): Config {
       perMinute: positiveInt(env, "RATE_LIMIT_PER_MINUTE", 60),
       burst: positiveInt(env, "RATE_LIMIT_BURST", 20),
     },
+    cacheTtlSeconds: integer(env, "CACHE_TTL_SECONDS", 3_600, 0),
   };
 }
 
@@ -60,12 +63,14 @@ function required(env: Env, name: string): string {
   return value;
 }
 
-function positiveInt(env: Env, name: string, fallback: number): number {
+const positiveInt = (env: Env, name: string, fallback: number) => integer(env, name, fallback, 1);
+
+function integer(env: Env, name: string, fallback: number, min: number): number {
   const raw = env[name];
   if (!raw) return fallback;
   const value = Number(raw);
-  if (!Number.isInteger(value) || value <= 0) {
-    throw new Error(`${name} must be a positive integer`);
+  if (!Number.isInteger(value) || value < min) {
+    throw new Error(`${name} must be an integer of at least ${min}`);
   }
   return value;
 }

@@ -23,6 +23,7 @@ export async function startGateway(
     upstreamApiKey: UPSTREAM_KEY,
     upstreamTimeoutMs: 5_000,
     rateLimit: { perMinute: 60_000, burst: 1_000 },
+    cacheTtlSeconds: 60,
     ...overrides,
   };
   const redis = createRedis(config.redisUrl, keyPrefix);

@@ -9,6 +9,8 @@ import { setTimeout as sleep } from "node:timers/promises";
  * - fake-status-429 : 해당 상태 코드의 OpenAI 형식 오류
  * - fake-hang       : 응답하지 않음 (타임아웃, 연결 끊김 테스트)
  * - fake-cut        : 스트리밍 도중 연결을 끊음
+ * - fake-error-200  : 상태 코드는 200인데 본문은 오류
+ * - fake-no-done    : 스트리밍이 [DONE] 없이 끝남
  * - 그 외           : 정상 응답
  */
 export interface FakeAiOptions {
@@ -58,6 +60,8 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
       return sendJson(res, Number(status), errorBody(`fake ${status}`));
     }
 
+    if (model === "fake-error-200") return sendJson(res, 200, errorBody("fake error"));
+
     if (latencyMs) await sleep(latencyMs);
     const base = { id: "chatcmpl-fake", created: 1_700_000_000, model };
 
@@ -85,7 +89,7 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
     }
     send([{ index: 0, delta: {}, finish_reason: "stop" }]);
     if (body.stream_options?.include_usage) send([], { usage: USAGE });
-    res.end("data: [DONE]\n\n");
+    res.end(model === "fake-no-done" ? "" : "data: [DONE]\n\n");
   }
 
   const server = createServer((req, res) => {
