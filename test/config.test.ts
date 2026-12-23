@@ -1,0 +1,37 @@
+import { expect, it } from "vitest";
+import { loadConfig } from "../src/config.js";
+
+const env = {
+  GATEWAY_API_KEYS: "web:key-a, batch:key-b",
+  UPSTREAM_BASE_URL: "http://ai.test/v1/",
+  UPSTREAM_API_KEY: "upstream",
+};
+
+it("환경 변수를 읽고 기본값을 채운다", () => {
+  expect(loadConfig(env)).toEqual({
+    port: 8080,
+    redisUrl: "redis://127.0.0.1:6379",
+    clientKeys: [
+      { name: "web", key: "key-a" },
+      { name: "batch", key: "key-b" },
+    ],
+    upstreamBaseUrl: "http://ai.test/v1",
+    upstreamApiKey: "upstream",
+    upstreamTimeoutMs: 60_000,
+  });
+});
+
+it.each(["GATEWAY_API_KEYS", "UPSTREAM_BASE_URL", "UPSTREAM_API_KEY"])(
+  "%s가 없으면 시작하지 않는다",
+  (name) => expect(() => loadConfig({ ...env, [name]: "" })).toThrow(name),
+);
+
+it("키 형식이 틀려도 오류 메시지에 키를 노출하지 않는다", () => {
+  const load = () => loadConfig({ ...env, GATEWAY_API_KEYS: "web:key-a,leaky-secret" });
+  expect(load).toThrow("entry 2");
+  expect(load).not.toThrow("leaky-secret");
+});
+
+it("이름이나 키가 겹치면 거절한다", () => {
+  expect(() => loadConfig({ ...env, GATEWAY_API_KEYS: "a:same,b:same" })).toThrow("repeats");
+});

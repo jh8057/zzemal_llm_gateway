@@ -1,0 +1,51 @@
+import { buildApp } from "../src/app.js";
+import type { Config } from "../src/config.js";
+import { createRedis } from "../src/redis.js";
+import { startFakeAi, type FakeAiOptions } from "../fake-ai/server.js";
+
+export const CLIENT_KEY = "test-client-key";
+export const UPSTREAM_KEY = "test-upstream-key";
+
+/** 진짜 HTTP 포트로 띄운 게이트웨이와 가짜 AI 서버 한 쌍. */
+export async function startGateway(
+  overrides: Partial<Config> = {},
+  fakeAiOptions: FakeAiOptions = {},
+) {
+  const fakeAi = await startFakeAi(fakeAiOptions);
+  const config: Config = {
+    port: 0,
+    redisUrl: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
+    clientKeys: [{ name: "tester", key: CLIENT_KEY }],
+    upstreamBaseUrl: fakeAi.baseUrl,
+    upstreamApiKey: UPSTREAM_KEY,
+    upstreamTimeoutMs: 5_000,
+    ...overrides,
+  };
+  const redis = createRedis(config.redisUrl);
+  redis.on("error", () => {}); // 연결 실패는 각 테스트가 응답으로 확인한다.
+  const app = buildApp({ config, redis });
+  const url = await app.listen({ host: "127.0.0.1", port: 0 });
+
+  return {
+    url,
+    fakeAi,
+    chat: (body: unknown, init: RequestInit = {}) =>
+      fetch(`${url}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${CLIENT_KEY}` },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+        ...init,
+      }),
+    close: async () => {
+      await fakeAi.close();
+      await app.close();
+      redis.disconnect();
+    },
+  };
+}
+
+export const question = (extra: Record<string, unknown> = {}) => ({
+  model: "fake-model",
+  messages: [{ role: "user", content: "안녕?" }],
+  ...extra,
+});
