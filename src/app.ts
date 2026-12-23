@@ -1,10 +1,18 @@
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import Fastify, { type FastifyError, type FastifyServerOptions } from "fastify";
+import Fastify, {
+  type FastifyError,
+  type FastifyReply,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from "fastify";
 import type { Redis } from "ioredis";
 import { createAuthenticator } from "./auth.js";
+import { cacheKey, createResponseCache, recordStream, type CachedResponse } from "./cache.js";
 import type { Config } from "./config.js";
 import { GatewayError, invalidRequest } from "./errors.js";
+import { createCacheMetrics } from "./metrics.js";
+import { createRateLimiter } from "./rate-limit.js";
 import { callChatCompletions } from "./upstream.js";
 
 declare module "fastify" {
@@ -25,8 +33,50 @@ const BODY_LIMIT_BYTES = 10 * 1024 * 1024;
 export function buildApp({ config, redis, logger = false }: AppDeps) {
   const app = Fastify({ logger, bodyLimit: BODY_LIMIT_BYTES });
   const authenticate = createAuthenticator(config.clientKeys);
+  const takeToken = createRateLimiter(redis, config.rateLimit);
+  const cache = createResponseCache(redis, config.cacheTtlSeconds);
+  const cacheMetrics = createCacheMetrics();
 
   app.decorateRequest("clientName", "");
+
+  async function limitRate(request: FastifyRequest, reply: FastifyReply) {
+    let result;
+    try {
+      result = await takeToken(request.clientName);
+    } catch (error) {
+      // 제한 장치가 고장 났다고 AI 호출까지 모두 막지는 않는다.
+      request.log.warn({ err: error }, "rate limiter unavailable, letting the request through");
+      return;
+    }
+    reply.header("x-ratelimit-limit-requests", config.rateLimit.burst);
+    reply.header("x-ratelimit-remaining-requests", result.remaining);
+    if (result.allowed) return;
+    reply.header("retry-after", Math.ceil(result.retryAfterMs / 1000));
+    throw new GatewayError(
+      429,
+      "rate_limit_error",
+      "rate_limit_exceeded",
+      "Gateway rate limit exceeded for this API key",
+    );
+  }
+
+  // 캐시는 없어도 답할 수 있으므로, Redis 오류는 기록만 하고 AI 서버로 넘어간다.
+  async function readCache(request: FastifyRequest, key: string) {
+    try {
+      return await cache.get(key);
+    } catch (error) {
+      request.log.warn({ err: error }, "cache read failed");
+      return null;
+    }
+  }
+
+  async function writeCache(request: FastifyRequest, key: string, response: CachedResponse) {
+    try {
+      await cache.set(key, response);
+    } catch (error) {
+      request.log.warn({ err: error }, "cache write failed");
+    }
+  }
 
   app.setNotFoundHandler((request, reply) => {
     const error = invalidRequest(`Unknown route: ${request.method} ${request.url}`, 404);
@@ -60,16 +110,39 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
     }
   });
 
-  app.post(
-    "/v1/chat/completions",
+  app.get(
+    "/metrics",
     {
-      // 본문을 읽기 전에 키부터 확인한다.
       onRequest: async (request) => {
         request.clientName = authenticate(request.headers.authorization);
       },
     },
+    async (_, reply) =>
+      reply.header("content-type", "text/plain; version=0.0.4").send(cacheMetrics.render()),
+  );
+
+  app.post(
+    "/v1/chat/completions",
+    {
+      // 본문을 읽기 전에 키와 요청 제한부터 확인한다.
+      onRequest: async (request, reply) => {
+        request.clientName = authenticate(request.headers.authorization);
+        await limitRate(request, reply);
+      },
+    },
     async (request, reply) => {
       const payload = validateChatRequest(request.body);
+
+      const policy = cachePolicy(request.headers["cache-control"], config.cacheTtlSeconds);
+      const key = cacheKey(config.upstreamBaseUrl, payload);
+      const cached = policy.read ? await readCache(request, key) : null;
+      const outcome = cached ? "hit" : policy.read ? "miss" : "bypass";
+      cacheMetrics.record(outcome);
+      reply.header("x-cache", outcome.toUpperCase());
+      if (cached) {
+        request.log.info({ client: request.clientName, model: payload.model }, "served from cache");
+        return reply.header("content-type", cached.contentType).send(cached.body);
+      }
 
       const client = new AbortController();
       reply.raw.once("close", () => {
@@ -98,14 +171,29 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
 
       reply.code(result.status).header("content-type", result.contentType);
       if (result.retryAfter) reply.header("retry-after", result.retryAfter);
-      if (typeof result.body === "string") return reply.send(result.body);
+      const { contentType } = result;
+      const store = policy.write && result.status === 200;
+      if (typeof result.body === "string") {
+        if (store) await writeCache(request, key, { contentType, body: result.body });
+        return reply.send(result.body);
+      }
 
       reply.header("cache-control", "no-cache");
-      return reply.send(Readable.fromWeb(result.body as NodeReadableStream<Uint8Array>));
+      const stream = store
+        ? recordStream(result.body, (body) => writeCache(request, key, { contentType, body }))
+        : result.body;
+      return reply.send(Readable.fromWeb(stream as NodeReadableStream<Uint8Array>));
     },
   );
 
   return app;
+}
+
+/** no-cache는 저장된 답을 쓰지 않고 새로 받아 저장하고, no-store는 저장도 하지 않는다. */
+function cachePolicy(cacheControl: string | undefined, ttlSeconds: number) {
+  const directives = (cacheControl ?? "").toLowerCase().split(",").map((part) => part.trim());
+  const write = ttlSeconds > 0 && !directives.includes("no-store");
+  return { write, read: write && !directives.includes("no-cache") };
 }
 
 /** 게이트웨이가 쓰는 필드만 확인하고, 나머지 필드는 AI 서버가 판단하도록 그대로 넘긴다. */

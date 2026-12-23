@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { buildApp } from "../src/app.js";
 import type { Config } from "../src/config.js";
 import { createRedis } from "../src/redis.js";
@@ -10,6 +11,8 @@ export const UPSTREAM_KEY = "test-upstream-key";
 export async function startGateway(
   overrides: Partial<Config> = {},
   fakeAiOptions: FakeAiOptions = {},
+  /** 같은 값을 주면 Redis를 함께 쓰는 게이트웨이 여러 대가 된다. 기본은 테스트마다 분리. */
+  keyPrefix = `test:${randomUUID()}:`,
 ) {
   const fakeAi = await startFakeAi(fakeAiOptions);
   const config: Config = {
@@ -19,9 +22,11 @@ export async function startGateway(
     upstreamBaseUrl: fakeAi.baseUrl,
     upstreamApiKey: UPSTREAM_KEY,
     upstreamTimeoutMs: 5_000,
+    rateLimit: { perMinute: 60_000, burst: 1_000 },
+    cacheTtlSeconds: 60,
     ...overrides,
   };
-  const redis = createRedis(config.redisUrl);
+  const redis = createRedis(config.redisUrl, keyPrefix);
   redis.on("error", () => {}); // 연결 실패는 각 테스트가 응답으로 확인한다.
   const app = buildApp({ config, redis });
   const url = await app.listen({ host: "127.0.0.1", port: 0 });

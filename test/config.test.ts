@@ -18,6 +18,8 @@ it("환경 변수를 읽고 기본값을 채운다", () => {
     upstreamBaseUrl: "http://ai.test/v1",
     upstreamApiKey: "upstream",
     upstreamTimeoutMs: 60_000,
+    rateLimit: { perMinute: 60, burst: 20 },
+    cacheTtlSeconds: 3_600,
   });
 });
 
@@ -34,4 +36,10 @@ it("키 형식이 틀려도 오류 메시지에 키를 노출하지 않는다", 
 
 it("이름이나 키가 겹치면 거절한다", () => {
   expect(() => loadConfig({ ...env, GATEWAY_API_KEYS: "a:same,b:same" })).toThrow("repeats");
+});
+
+it("캐시 시간은 0(끔)을 허용하지만 음수와 숫자가 아닌 값은 거절한다", () => {
+  expect(loadConfig({ ...env, CACHE_TTL_SECONDS: "0" }).cacheTtlSeconds).toBe(0);
+  expect(() => loadConfig({ ...env, CACHE_TTL_SECONDS: "-1" })).toThrow("CACHE_TTL_SECONDS");
+  expect(() => loadConfig({ ...env, CACHE_TTL_SECONDS: "1h" })).toThrow("CACHE_TTL_SECONDS");
 });
