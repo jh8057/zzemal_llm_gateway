@@ -22,8 +22,22 @@ jobs:
           --health-interval 2s
           --health-timeout 3s
           --health-retries 15
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: example-password
+          POSTGRES_DB: gateway
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gateway"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     env:
       REDIS_URL: redis://127.0.0.1:6379
+      DATABASE_URL: postgres://gateway:example-password@127.0.0.1:5432/gateway
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6

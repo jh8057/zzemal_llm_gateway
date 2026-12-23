@@ -24,6 +24,8 @@ export async function startGateway(
     upstreamTimeoutMs: 5_000,
     rateLimit: { perMinute: 60_000, burst: 1_000 },
     cacheTtlSeconds: 60,
+    dailyBudgetNanoUsd: 0,
+    modelPrices: {},
     ...overrides,
   };
   const redis = createRedis(config.redisUrl, keyPrefix);
@@ -43,6 +45,8 @@ export async function startGateway(
       }),
     close: async () => {
       await fakeAi.close();
+      // fetch는 요청을 취소하면 빈 연결을 새로 열어 둔다. 이것까지 끊어야 서버가 바로 닫힌다.
+      app.server.closeAllConnections();
       await app.close();
       redis.disconnect();
     },
