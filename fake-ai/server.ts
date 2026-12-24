@@ -11,6 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
  * - fake-cut        : 스트리밍 도중 연결을 끊음
  * - fake-error-200  : 상태 코드는 200인데 본문은 오류
  * - fake-no-done    : 스트리밍이 [DONE] 없이 끝남
+ * - fake-tool-call  : 첫 번째 도구를 부르고, 도구 결과를 받으면 정상 응답 (스트리밍 제외)
  * - 그 외           : 정상 응답
  */
 export interface FakeAiOptions {
@@ -65,6 +66,21 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
     if (latencyMs) await sleep(latencyMs);
     const base = { id: "chatcmpl-fake", created: 1_700_000_000, model };
 
+    if (model === "fake-tool-call" && body.messages.at(-1)?.role !== "tool") {
+      return sendJson(res, 200, {
+        ...base,
+        object: "chat.completion",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: null, tool_calls: [fakeToolCall(body)] },
+            finish_reason: "tool_calls",
+          },
+        ],
+        usage: USAGE,
+      });
+    }
+
     if (!body.stream) {
       return sendJson(res, 200, {
         ...base,
@@ -110,6 +126,14 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
       }),
   };
 }
+
+/** Gemini처럼 OpenAI 형식에 없는 필드(extra_content)도 붙인다. */
+const fakeToolCall = (body: Record<string, any>) => ({
+  id: "call_fake",
+  type: "function",
+  function: { name: body.tools?.[0]?.function?.name ?? "fake_tool", arguments: "{}" },
+  extra_content: { google: { thought_signature: "fake-signature" } },
+});
 
 const errorBody = (message: string) => ({
   error: { message, type: "fake_error", param: null, code: null },

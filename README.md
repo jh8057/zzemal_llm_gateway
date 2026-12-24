@@ -31,6 +31,8 @@ curl http://127.0.0.1:8080/v1/chat/completions \
 
 `"stream": true`를 넣으면 SSE로 받는다. 설정값은 [.env.example](.env.example)에 있다.
 
+Gemini에 연결하는 설정과 실제 사용 예는 [zzemal_ai_dashboard의 질문 창 연결하기](docs/connect-dashboard.md)에 있다.
+
 ## 테스트
 
 ```bash
