@@ -22,6 +22,8 @@ export interface Config {
   providers: Record<string, Provider>;
   modelRoutes: ModelRoutes;
   upstreamTimeoutMs: number;
+  /** 응답이 없는 제공자를 건너뛰는 시간. 0이면 건너뛰지 않는다. */
+  providerCooldownMs: number;
   /** 키마다 따로 적용한다. */
   rateLimit: RateLimit;
   /** 0이면 캐시를 쓰지 않는다. */
@@ -58,6 +60,7 @@ export function loadConfig(env: Env = process.env): Config {
     providers,
     modelRoutes,
     upstreamTimeoutMs: positiveInt(env, "UPSTREAM_TIMEOUT_MS", 60_000),
+    providerCooldownMs: integer(env, "PROVIDER_COOLDOWN_SECONDS", 30, 0) * 1_000,
     rateLimit: {
       perMinute: positiveInt(env, "RATE_LIMIT_PER_MINUTE", 60),
       burst: positiveInt(env, "RATE_LIMIT_BURST", 20),
