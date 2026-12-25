@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "fake-ai", "test"]
+  "include": ["src", "fake-ai", "loadtest", "test"]
 }

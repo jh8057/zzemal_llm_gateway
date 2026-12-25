@@ -29,6 +29,30 @@ describe("POST /v1/chat/completions", () => {
     });
   });
 
+  it("도구 호출의 모르는 필드도 양방향으로 그대로 넘긴다", async () => {
+    // Gemini 3은 도구 호출에 붙인 서명을 돌려받지 못하면 다음 요청을 거절한다.
+    gateway = await startGateway();
+    const base = question({
+      model: "fake-tool-call",
+      tools: [{ type: "function", function: { name: "get_overview" } }],
+    });
+    const first = await (await gateway.chat(base)).json();
+    const { message } = first.choices[0];
+    expect(message.tool_calls[0]).toMatchObject({
+      function: { name: "get_overview" },
+      extra_content: { google: { thought_signature: "fake-signature" } },
+    });
+
+    const messages = [
+      ...base.messages,
+      message,
+      { role: "tool", tool_call_id: message.tool_calls[0].id, content: "{}" },
+    ];
+    const second = await (await gateway.chat({ ...base, messages })).json();
+    expect(second.choices[0].message.content).toBe(FAKE_ANSWER);
+    expect(gateway.fakeAi.requests[1]?.body.messages).toEqual(messages);
+  });
+
   it("스트리밍 응답을 모으지 않고 도착하는 대로 내려준다", async () => {
     gateway = await startGateway({}, { chunkDelayMs: 100 });
     const response = await gateway.chat(question({ stream: true }));
