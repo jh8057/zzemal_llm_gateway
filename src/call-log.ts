@@ -24,13 +24,17 @@ export interface CallRecord {
   /** 이번 요청으로 새로 든 비용. 모델의 가격을 모르면 null. */
   costNanoUsd: number | null;
   latencyMs: number;
+  /** 답한(모두 실패했으면 마지막으로 부른) 제공자와 그곳에 보낸 모델 이름. 부르지 않았으면 null. */
+  provider: string | null;
+  upstreamModel: string | null;
+  /** 실패해서 다음 곳으로 넘긴 제공자. 시도한 순서다. */
+  failedProviders: string[];
 }
 
 export function createCallLog(redis: Redis) {
-  const pending = new Set<Promise<unknown>>();
   return {
     async append(record: CallRecord): Promise<void> {
-      const added = redis.xadd(
+      await redis.xadd(
         CALL_STREAM,
         "MAXLEN",
         "~",
@@ -39,17 +43,6 @@ export function createCallLog(redis: Redis) {
         "data",
         JSON.stringify(record),
       );
-      pending.add(added);
-      try {
-        await added;
-      } finally {
-        pending.delete(added);
-      }
-    },
-
-    /** 보내는 중인 기록이 끝날 때까지 기다린다. */
-    async flush(): Promise<void> {
-      await Promise.allSettled(pending);
     },
   };
 }

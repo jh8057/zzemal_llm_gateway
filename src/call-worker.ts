@@ -14,6 +14,7 @@ const BLOCK_MS = 1_000;
 const RETRY_DELAY_MS = 1_000;
 
 // 여러 워커가 동시에 시작해도 테이블을 한 번만 만들도록 잠근다.
+// 나중에 추가한 열은 이미 있는 테이블에도 생기도록 ALTER로 더한다.
 const CREATE_TABLE = `
   SELECT pg_advisory_xact_lock(hashtext('zzemal_llm_gateway.calls'));
   CREATE TABLE IF NOT EXISTS calls (
@@ -30,16 +31,24 @@ const CREATE_TABLE = `
     cost_usd numeric,
     latency_ms integer NOT NULL
   );
+  ALTER TABLE calls
+    ADD COLUMN IF NOT EXISTS provider text,
+    ADD COLUMN IF NOT EXISTS upstream_model text,
+    ADD COLUMN IF NOT EXISTS failed_providers text[];
   CREATE INDEX IF NOT EXISTS calls_client_at ON calls (client, at);
 `;
 
 // id는 Redis Streams가 붙인 값이라 같은 기록이 다시 와도 한 줄만 남는다.
 const INSERT = `
-  INSERT INTO calls
+  INSERT INTO calls (
+    id, at, client, model, stream, status, completed, cache, prompt_tokens, completion_tokens,
+    cost_usd, latency_ms, provider, upstream_model, failed_providers
+  )
   SELECT * FROM json_to_recordset($1) AS row (
     id text, at timestamptz, client text, model text, stream boolean, status integer,
     completed boolean, cache text, prompt_tokens bigint, completion_tokens bigint,
-    cost_usd numeric, latency_ms integer
+    cost_usd numeric, latency_ms integer, provider text, upstream_model text,
+    failed_providers text[]
   )
   ON CONFLICT (id) DO NOTHING
 `;
@@ -172,6 +181,9 @@ function toRow([id, fields]: Entry) {
     completion_tokens: call.completionTokens,
     cost_usd: call.costNanoUsd === null ? null : call.costNanoUsd / NANO_PER_USD,
     latency_ms: call.latencyMs,
+    provider: call.provider,
+    upstream_model: call.upstreamModel,
+    failed_providers: call.failedProviders,
   };
 }
 

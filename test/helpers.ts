@@ -19,14 +19,17 @@ export async function startGateway(
     port: 0,
     redisUrl: process.env.REDIS_URL ?? "redis://127.0.0.1:6379",
     clientKeys: [{ name: "tester", key: CLIENT_KEY }],
-    upstreamBaseUrl: fakeAi.baseUrl,
-    upstreamApiKey: UPSTREAM_KEY,
+    modelRoutes: {},
     upstreamTimeoutMs: 5_000,
     rateLimit: { perMinute: 60_000, burst: 1_000 },
     cacheTtlSeconds: 60,
     dailyBudgetNanoUsd: 0,
     modelPrices: {},
     ...overrides,
+    providers: {
+      default: { baseUrl: fakeAi.baseUrl, apiKey: UPSTREAM_KEY },
+      ...overrides.providers,
+    },
   };
   const redis = createRedis(config.redisUrl, keyPrefix);
   redis.on("error", () => {}); // 연결 실패는 각 테스트가 응답으로 확인한다.
@@ -36,6 +39,8 @@ export async function startGateway(
   return {
     url,
     fakeAi,
+    get: (path: string, key = CLIENT_KEY) =>
+      fetch(`${url}${path}`, { headers: { authorization: `Bearer ${key}` } }),
     chat: (body: unknown, init: RequestInit = {}) =>
       fetch(`${url}/v1/chat/completions`, {
         method: "POST",

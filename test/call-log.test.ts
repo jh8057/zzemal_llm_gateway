@@ -48,6 +48,9 @@ const record = (extra: Partial<CallRecord> = {}): CallRecord => ({
   completionTokens: 4,
   costNanoUsd: 26_000,
   latencyMs: 12,
+  provider: "default",
+  upstreamModel: "fake-model",
+  failedProviders: [],
   ...extra,
 });
 
@@ -135,6 +138,24 @@ describe("DB 저장 워커", () => {
       latency_ms: 12,
     });
     expect(await pendingCount()).toBe(0);
+  });
+
+  it("열을 추가하기 전에 만든 테이블과 기록도 이어서 쓴다", async () => {
+    await worker().prepare();
+    await db.query(
+      "ALTER TABLE calls DROP COLUMN provider, DROP COLUMN upstream_model, DROP COLUMN failed_providers",
+    );
+    const { provider, upstreamModel, failedProviders, ...old } = record();
+    await redis.xadd("calls", "*", "data", JSON.stringify(old));
+    await append(record({ provider: "backup", failedProviders: ["default"] }));
+
+    const w = worker();
+    await w.prepare();
+    await w.runOnce(10);
+    expect(await rows()).toMatchObject([
+      { provider: null, upstream_model: null, failed_providers: null },
+      { provider: "backup", upstream_model: "fake-model", failed_providers: ["default"] },
+    ]);
   });
 
   it("워커 여러 대가 나눠 저장해도 빠지거나 겹치지 않는다", async () => {
