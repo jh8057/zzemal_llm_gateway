@@ -15,10 +15,11 @@ import type { Config } from "./config.js";
 import { GatewayError, invalidRequest } from "./errors.js";
 import { createMetrics } from "./metrics.js";
 import { costNanoUsd, estimateUsage, NANO_PER_USD, readUsage, type Usage } from "./pricing.js";
+import { createProviderHealth } from "./provider-health.js";
 import { findTargetPrice, listModels, resolveTargets, type Target } from "./providers.js";
 import { createRateLimiter } from "./rate-limit.js";
 import { readStreamUsage, requestStreamUsage, wantsStreamUsage } from "./stream-usage.js";
-import { callChatCompletions, type UpstreamResult } from "./upstream.js";
+import { callChatCompletions, upstreamUnavailable, type UpstreamResult } from "./upstream.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -53,6 +54,7 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
   const takeToken = createRateLimiter(redis, config.rateLimit);
   const cache = createResponseCache(redis, config.cacheTtlSeconds);
   const budget = createDailyBudget(redis, config.dailyBudgetNanoUsd);
+  const providerHealth = createProviderHealth(config.providerCooldownMs);
   const metrics = createMetrics();
   const callLog = createCallLog(redis);
   const recording = new Set<Promise<void>>();
@@ -176,7 +178,7 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
 
   /**
    * 정해 둔 순서대로 AI 서버를 부르고, 실패하면 다음 곳으로 넘긴다. 모두 실패하면 마지막 실패를 돌려준다.
-   * 부를 때마다 그곳의 가격으로 비용을 따로 예약한다.
+   * 부를 때마다 그곳의 가격으로 비용을 따로 예약한다. 응답이 없던 곳은 뒤에 넘길 곳이 있으면 건너뛴다.
    */
   async function callProviders(
     request: FastifyRequest,
@@ -190,7 +192,30 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
     let earlierCost: number | null = 0;
     let last: { result: UpstreamResult; settle: Settle } | { error: unknown } | undefined;
 
-    for (const target of targets) {
+    /** 다음 곳으로 옮긴다. 앞서 시도한 곳이 있으면 실패한 것으로 남긴다. */
+    async function moveTo(target: Target) {
+      if (last) {
+        if ("result" in last && typeof last.result.body !== "string") {
+          await last.result.body.cancel();
+        }
+        call.failedProviders.push(call.provider!);
+      }
+      call.provider = target.provider;
+      call.upstreamModel = target.model;
+      call.promptTokens = null;
+      call.completionTokens = null;
+      call.costNanoUsd = earlierCost;
+    }
+
+    for (const [i, target] of targets.entries()) {
+      const isLast = i === targets.length - 1;
+      if (!isLast && !providerHealth.tryAcquire(target.provider)) {
+        request.log.warn({ provider: target.provider }, "skipping an unresponsive provider");
+        await moveTo(target);
+        last = { error: upstreamUnavailable() };
+        continue;
+      }
+
       const price = findTargetPrice(config.modelPrices, target);
       const estimate = price ? costNanoUsd(price, estimatedUsage) : null;
       let adjustBudget: (actualCost: number) => Promise<void>;
@@ -203,16 +228,7 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
         break;
       }
 
-      if (last) {
-        if ("result" in last && typeof last.result.body !== "string") {
-          await last.result.body.cancel();
-        }
-        call.failedProviders.push(call.provider!);
-      }
-      call.provider = target.provider;
-      call.upstreamModel = target.model;
-      call.promptTokens = null;
-      call.completionTokens = null;
+      await moveTo(target);
       const costBefore: number | null = earlierCost;
       call.costNanoUsd = addCost(costBefore, estimate);
       const settle: Settle = async (usage) => {
@@ -237,6 +253,7 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
           requestStreamUsage({ ...payload, model: target.model }),
           clientSignal,
         );
+        providerHealth.recordResponse(target.provider);
         request.log.info(
           {
             ...log,
@@ -253,6 +270,11 @@ export function buildApp({ config, redis, logger = false }: AppDeps) {
         last = { error };
         // 답을 만들던 중에 끊었거나 시간이 넘었으면 비용이 들었을 수 있으므로 예약을 남긴다.
         if (clientSignal.aborted) break;
+        if (error instanceof GatewayError && error.code === "upstream_auth_failed") {
+          providerHealth.recordResponse(target.provider);
+        } else {
+          providerHealth.recordNoResponse(target.provider);
+        }
         if (error instanceof GatewayError && error.code === "upstream_timeout") {
           earlierCost = call.costNanoUsd;
         } else {
