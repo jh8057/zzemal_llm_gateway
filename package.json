@@ -12,6 +12,7 @@
     "start": "node dist/server.js",
     "dev:worker": "tsx watch --env-file=.env src/worker.ts",
     "start:worker": "node dist/worker.js",
+    "report": "tsx --env-file=.env src/report.ts",
     "fake-ai": "tsx fake-ai/main.ts",
     "loadtest": "tsx loadtest/main.ts",
     "typecheck": "tsc --noEmit",

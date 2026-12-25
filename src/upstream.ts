@@ -1,8 +1,7 @@
 import { GatewayError } from "./errors.js";
+import type { Provider } from "./providers.js";
 
-export interface UpstreamOptions {
-  baseUrl: string;
-  apiKey: string;
+export interface UpstreamOptions extends Provider {
   /** 응답 헤더(비스트리밍이면 본문까지)를 기다리는 최대 시간. */
   timeoutMs: number;
 }

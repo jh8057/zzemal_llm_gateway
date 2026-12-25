@@ -5,6 +5,8 @@ export class GatewayError extends Error {
     readonly type: string,
     readonly code: string,
     message: string,
+    /** 응답에 함께 보낼 헤더. */
+    readonly headers: Record<string, string | number> = {},
   ) {
     super(message);
   }
