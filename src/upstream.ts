@@ -13,6 +13,14 @@ export interface UpstreamResult {
   body: string | ReadableStream<Uint8Array>;
 }
 
+export const upstreamUnavailable = () =>
+  new GatewayError(
+    502,
+    "upstream_error",
+    "upstream_unavailable",
+    "Could not get a response from the AI provider",
+  );
+
 /**
  * 채팅 요청을 AI 서버로 넘긴다. SSE 응답은 스트림 그대로, 나머지는 문자열로 돌려준다.
  * clientSignal이 끊기면 AI 서버 호출도 함께 취소해 불필요한 토큰 비용을 막는다.
@@ -65,12 +73,7 @@ export async function callChatCompletions(
         "The AI provider did not respond in time",
       );
     }
-    throw new GatewayError(
-      502,
-      "upstream_error",
-      "upstream_unavailable",
-      "Could not get a response from the AI provider",
-    );
+    throw upstreamUnavailable();
   } finally {
     clearTimeout(timer);
   }

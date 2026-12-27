@@ -18,6 +18,7 @@ it("환경 변수를 읽고 기본값을 채운다", () => {
     providers: { default: { baseUrl: "http://ai.test/v1", apiKey: "upstream" } },
     modelRoutes: {},
     upstreamTimeoutMs: 60_000,
+    providerCooldownMs: 30_000,
     rateLimit: { perMinute: 60, burst: 20 },
     cacheTtlSeconds: 3_600,
     dailyBudgetNanoUsd: 0,

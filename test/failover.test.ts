@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FAKE_ANSWER, startFakeAi, type FakeAiOptions } from "../fake-ai/server.js";
 import type { CallRecord } from "../src/call-log.js";
 import type { Config } from "../src/config.js";
 import { createRedis } from "../src/redis.js";
-import { question, startGateway } from "./helpers.js";
+import { CLIENT_KEY, question, startGateway } from "./helpers.js";
 
 const BACKUP_KEY = "test-backup-key";
+const noCache = {
+  "content-type": "application/json",
+  authorization: `Bearer ${CLIENT_KEY}`,
+  "cache-control": "no-cache",
+};
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -129,6 +135,70 @@ describe("실패하면 넘기기", () => {
     await (await gateway.chat(failing)).text();
     expect((await gateway.chat(failing)).headers.get("x-cache")).toBe("MISS");
     expect(gateway.fakeAi.requests).toHaveLength(2);
+  });
+});
+
+describe("응답이 없는 제공자 건너뛰기", () => {
+  const hang = question({ model: "fake-hang" });
+
+  it("세 번 이어서 응답이 없으면 기다리지 않고 바로 넘긴다", async () => {
+    const gateway = await start({ upstreamTimeoutMs: 200 });
+    for (let i = 0; i < 5; i++) {
+      const response = await gateway.chat(hang);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-provider")).toBe("backup");
+      await response.text();
+    }
+    expect(gateway.fakeAi.requests).toHaveLength(3);
+    // 건너뛴 요청도 넘긴 것으로 남고, 그 답은 캐시하지 않는다.
+    const calls = await gateway.recorded(5);
+    expect(calls.map((call) => call.failedProviders)).toEqual(Array(5).fill(["default"]));
+    expect(calls.map((call) => call.cache)).toEqual(Array(5).fill("miss"));
+  });
+
+  it("쉬는 시간이 끝난 뒤 답이 오면 원래 제공자로 돌아간다", async () => {
+    const gateway = await start({ upstreamTimeoutMs: 100, providerCooldownMs: 500 });
+    for (let i = 0; i < 3; i++) await gateway.chat(hang);
+    const provider = async () =>
+      (await gateway.chat(question(), { headers: noCache })).headers.get("x-provider");
+    expect(await provider()).toBe("backup");
+    await sleep(550);
+    expect(await provider()).toBe("default");
+    expect(await provider()).toBe("default");
+  });
+
+  it("오류로라도 답하는 제공자는 계속 부른다", async () => {
+    const gateway = await start();
+    for (const status of [500, 429, 401, 500, 500]) {
+      await gateway.chat(question({ model: `fake-status-${status}` }));
+    }
+    expect(gateway.fakeAi.requests).toHaveLength(5);
+  });
+
+  it("넘길 곳이 없으면 건너뛰지 않는다", async () => {
+    const gateway = await start({ upstreamTimeoutMs: 100, modelRoutes: {} });
+    for (let i = 0; i < 4; i++) expect((await gateway.chat(hang)).status).toBe(504);
+    expect(gateway.fakeAi.requests).toHaveLength(4);
+  });
+
+  it("건너뛴 뒤 넘길 곳의 비용이 한도를 넘으면 한도 오류가 아니라 502를 준다", async () => {
+    const gateway = await start({
+      upstreamTimeoutMs: 100,
+      dailyBudgetNanoUsd: 100,
+      modelPrices: {
+        "*": { input: 0, output: 0 },
+        "backup/fake-model": { input: 0, output: 1 },
+      },
+    });
+    for (let i = 0; i < 3; i++) expect((await gateway.chat(hang)).status).toBe(504);
+    const response = await gateway.chat(hang);
+    expect(response.status).toBe(502);
+    expect((await response.json()).error.code).toBe("upstream_unavailable");
+    expect((await gateway.recorded(4))[3]).toMatchObject({
+      provider: "default",
+      failedProviders: [],
+      costNanoUsd: 0,
+    });
   });
 });
 

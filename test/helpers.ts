@@ -21,6 +21,7 @@ export async function startGateway(
     clientKeys: [{ name: "tester", key: CLIENT_KEY }],
     modelRoutes: {},
     upstreamTimeoutMs: 5_000,
+    providerCooldownMs: 30_000,
     rateLimit: { perMinute: 60_000, burst: 1_000 },
     cacheTtlSeconds: 60,
     dailyBudgetNanoUsd: 0,
