@@ -117,6 +117,22 @@ describe("게이트웨이가 남기는 기록", () => {
       costNanoUsd: 10_000,
     });
   });
+
+  it("스트리밍 도중 멈춘 요청은 끝나지 않은 것으로, 예상 비용과 함께 남긴다", async () => {
+    gateway = await startGateway(
+      { modelPrices: { "*": { input: 0, output: 1 } }, upstreamTimeoutMs: 200 },
+      {},
+      prefix,
+    );
+    const body = question({ model: "fake-stall", stream: true, max_tokens: 10 });
+    await expect((await gateway.chat(body)).text()).rejects.toThrow();
+    expect((await recorded(1))[0]).toMatchObject({
+      status: 200,
+      completed: false,
+      promptTokens: null,
+      costNanoUsd: 10_000,
+    });
+  });
 });
 
 describe("DB 저장 워커", () => {

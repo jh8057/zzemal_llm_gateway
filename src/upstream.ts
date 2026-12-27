@@ -1,8 +1,9 @@
 import { GatewayError } from "./errors.js";
+import { limitIdleTime } from "./idle-timeout.js";
 import type { Provider } from "./providers.js";
 
 export interface UpstreamOptions extends Provider {
-  /** 응답 헤더(비스트리밍이면 본문까지)를 기다리는 최대 시간. */
+  /** 응답 헤더(비스트리밍이면 본문까지)를 기다리는 최대 시간. 스트리밍에서는 다음 조각을 기다리는 시간도 된다. */
   timeoutMs: number;
 }
 
@@ -61,7 +62,9 @@ export async function callChatCompletions(
       status: response.status,
       contentType,
       retryAfter: response.headers.get("retry-after"),
-      body: isStream ? response.body! : await response.text(),
+      body: isStream
+        ? limitIdleTime(response.body!, options.timeoutMs, (error) => timeout.abort(error))
+        : await response.text(),
     };
   } catch (error) {
     if (error instanceof GatewayError) throw error;

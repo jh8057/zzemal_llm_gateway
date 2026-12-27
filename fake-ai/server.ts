@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
  * - fake-status-429 : 해당 상태 코드의 OpenAI 형식 오류
  * - fake-hang       : 응답하지 않음 (타임아웃, 연결 끊김 테스트)
  * - fake-cut        : 스트리밍 도중 연결을 끊음
+ * - fake-stall      : 스트리밍 도중 연결은 둔 채 더 보내지 않음
  * - fake-error-200  : 상태 코드는 200인데 본문은 오류
  * - fake-no-done    : 스트리밍이 [DONE] 없이 끝남
  * - fake-tool-call  : 첫 번째 도구를 부르고, 도구 결과를 받으면 정상 응답 (스트리밍 제외)
@@ -102,6 +103,7 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
       send([{ index: 0, delta: { content }, finish_reason: null }]);
       if (chunkDelayMs) await sleep(chunkDelayMs);
       if (model === "fake-cut") return void res.destroy();
+      if (model === "fake-stall") return;
     }
     send([{ index: 0, delta: {}, finish_reason: "stop" }]);
     if (body.stream_options?.include_usage) send([], { usage: USAGE });

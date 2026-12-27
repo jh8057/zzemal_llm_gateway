@@ -95,6 +95,22 @@ describe("POST /v1/chat/completions", () => {
     expect(response.status).toBe(200);
     await expect(response.text()).rejects.toThrow();
   });
+
+  it("스트리밍 도중 AI 서버가 멈추면 제한 시간 뒤에 양쪽 연결을 끊는다", async () => {
+    gateway = await startGateway({ upstreamTimeoutMs: 200 });
+    const response = await gateway.chat(question({ model: "fake-stall", stream: true }));
+    expect(response.status).toBe(200);
+    await expect(response.text()).rejects.toThrow();
+    await vi.waitFor(() => expect(gateway.fakeAi.requests[0]!.aborted).toBe(true));
+  });
+
+  it("조각이 계속 오면 전체 시간이 제한 시간을 넘어도 끊지 않는다", async () => {
+    gateway = await startGateway({ upstreamTimeoutMs: 300 }, { chunkDelayMs: 120 });
+    const startedAt = performance.now();
+    const response = await gateway.chat(question({ stream: true }));
+    expect(await response.text()).toContain("data: [DONE]");
+    expect(performance.now() - startedAt).toBeGreaterThan(300);
+  });
 });
 
 describe("AI 서버 오류", () => {
