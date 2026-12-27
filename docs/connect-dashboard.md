@@ -256,7 +256,7 @@ GEMINI_MODEL=fake-tool-call
 ## 알아둘 점
 
 - **서명을 돌려보내야 한다.** Gemini 3은 도구 호출에 `extra_content.google.thought_signature`를 붙인다. 다음 요청에 그대로 넣지 않으면 400으로 실패한다([문서](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures)). 게이트웨이는 모르는 필드를 양방향으로 그대로 넘기고, 위의 코드는 이 값을 보관했다가 돌려보낸다.
-- **비용이 실제보다 적게 잡힌다.** Gemini의 OpenAI 호환 주소는 `completion_tokens`에 생각하는 데 쓴 토큰을 넣지 않고 `total_tokens`에만 넣는다([Google 개발자 포럼의 답변](https://discuss.ai.google.dev/t/gemini-3-flash-preview-openai-compatible-token-limits-and-billing-usage/214088)). 이 토큰도 출력 가격으로 청구되지만 지금 게이트웨이는 `completion_tokens`만 센다. 고치기 전까지는 Google 쪽 결제 예산을 함께 건다.
+- **생각하는 데 쓴 토큰도 비용에 들어간다.** Gemini의 OpenAI 호환 주소는 이 토큰을 `completion_tokens`에 넣지 않고 `total_tokens`에만 넣는다([Google 개발자 포럼의 답변](https://discuss.ai.google.dev/t/gemini-3-flash-preview-openai-compatible-token-limits-and-billing-usage/214088)). 출력 가격으로 청구되므로 게이트웨이는 `total_tokens - prompt_tokens`를 출력으로 센다. 그래서 게이트웨이의 출력 토큰은 답의 `completion_tokens`보다 크다.
 - **통계 숫자가 Redis에도 남는다.** 캐시된 답에는 집계 숫자가 들어 있고 `CACHE_TTL_SECONDS` 뒤에 사라진다. 남기지 않으려면 `gateway-client.ts`의 헤더에 `"cache-control": "no-store"`를 넣는다. `calls` 테이블에는 질문과 답이 남지 않는다.
 - **429의 뜻이 둘 이상이다.** 오늘 비용을 다 쓴 경우(`daily_budget_exceeded`)만 따로 안내하고, 게이트웨이의 요청 제한과 Gemini의 한도는 기존 안내를 함께 쓴다.
 

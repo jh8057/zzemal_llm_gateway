@@ -13,6 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
  * - fake-error-200  : 상태 코드는 200인데 본문은 오류
  * - fake-no-done    : 스트리밍이 [DONE] 없이 끝남
  * - fake-tool-call  : 첫 번째 도구를 부르고, 도구 결과를 받으면 정상 응답 (스트리밍 제외)
+ * - fake-thinking   : 정상 응답인데 생각 토큰을 Gemini처럼 total_tokens에만 넣음
  * - 그 외           : 정상 응답
  */
 export interface FakeAiOptions {
@@ -33,6 +34,7 @@ export interface ReceivedRequest {
 const WORDS = ["Hello", " from", " fake", " AI"];
 export const FAKE_ANSWER = WORDS.join("");
 const USAGE = { prompt_tokens: 10, completion_tokens: WORDS.length, total_tokens: 10 + WORDS.length };
+export const THINKING_TOKENS = 100;
 
 export async function startFakeAi(options: FakeAiOptions = {}) {
   const { port = 0, latencyMs = 0, chunkDelayMs = 0 } = options;
@@ -65,6 +67,10 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
     if (model === "fake-error-200") return sendJson(res, 200, errorBody("fake error"));
 
     if (latencyMs) await sleep(latencyMs);
+    const usage =
+      model === "fake-thinking"
+        ? { ...USAGE, total_tokens: USAGE.total_tokens + THINKING_TOKENS }
+        : USAGE;
     const base = { id: "chatcmpl-fake", created: 1_700_000_000, model };
 
     if (model === "fake-tool-call" && body.messages.at(-1)?.role !== "tool") {
@@ -78,7 +84,7 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
             finish_reason: "tool_calls",
           },
         ],
-        usage: USAGE,
+        usage,
       });
     }
 
@@ -89,7 +95,7 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
         choices: [
           { index: 0, message: { role: "assistant", content: FAKE_ANSWER }, finish_reason: "stop" },
         ],
-        usage: USAGE,
+        usage,
       });
     }
 
@@ -106,7 +112,7 @@ export async function startFakeAi(options: FakeAiOptions = {}) {
       if (model === "fake-stall") return;
     }
     send([{ index: 0, delta: {}, finish_reason: "stop" }]);
-    if (body.stream_options?.include_usage) send([], { usage: USAGE });
+    if (body.stream_options?.include_usage) send([], { usage });
     res.end(model === "fake-no-done" ? "" : "data: [DONE]\n\n");
   }
 
