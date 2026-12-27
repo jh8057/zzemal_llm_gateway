@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDailyBudget } from "../src/budget.js";
-import { estimateUsage } from "../src/pricing.js";
+import { estimateUsage, readUsage } from "../src/pricing.js";
 import { createRedis } from "../src/redis.js";
+import { THINKING_TOKENS } from "../fake-ai/server.js";
 import { CLIENT_KEY, question, startGateway } from "./helpers.js";
 
 type Gateway = Awaited<ReturnType<typeof startGateway>>;
@@ -52,6 +53,17 @@ describe("하루 비용 한도", () => {
     expect(retryAfter).toBeGreaterThan(0);
     expect(retryAfter).toBeLessThanOrEqual(86_400);
     expect(gateway.fakeAi.requests).toHaveLength(3);
+  });
+
+  it.each([false, true])("생각 토큰도 비용과 한도에 넣는다 (stream: %s)", async (stream) => {
+    const cost = ACTUAL + THINKING_TOKENS;
+    const gateway = await start(cost + 9);
+    const request = { model: "fake-thinking", stream, max_tokens: 10 };
+    expect((await ask(gateway, request)).status).toBe(200);
+    const usage = await (await gateway.get("/v1/usage")).json();
+    // 비용은 올림하므로 1나노달러쯤 클 수 있다.
+    expect(usage.cost_usd).toBeCloseTo(cost / 1e9, 8);
+    expect((await ask(gateway, request)).status).toBe(429);
   });
 
   it("게이트웨이 두 대에 동시에 몰려도 예약한 만큼만 통과한다", async () => {
@@ -158,6 +170,25 @@ describe("스트리밍 사용량", () => {
     const shown = await ask(gateway, { stream: true, stream_options: { include_usage: true } });
     expect(shown.text).toContain('"usage"');
     expect(gateway.fakeAi.requests[0]!.body.stream_options).toEqual({ include_usage: true });
+  });
+});
+
+describe("사용량 읽기", () => {
+  const read = (completion_tokens: number, total_tokens?: unknown) =>
+    readUsage({ usage: { prompt_tokens: 15, completion_tokens, total_tokens } });
+
+  it("total_tokens에만 있는 생각 토큰을 출력으로 센다", () => {
+    expect(read(18, 175)).toEqual({ promptTokens: 15, completionTokens: 160 });
+  });
+
+  it("completion_tokens에 이미 들어 있으면 두 번 세지 않는다", () => {
+    expect(read(160, 175)).toEqual({ promptTokens: 15, completionTokens: 160 });
+  });
+
+  it("total_tokens가 없거나 틀려도 completion_tokens보다 적게 세지 않는다", () => {
+    for (const total of [undefined, null, "175", 0, 20]) {
+      expect(read(18, total)).toEqual({ promptTokens: 15, completionTokens: 18 });
+    }
   });
 });
 

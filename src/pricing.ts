@@ -9,6 +9,7 @@ export type ModelPrices = Record<string, ModelPrice>;
 
 export interface Usage {
   promptTokens: number;
+  /** 출력 가격으로 청구되는 토큰. 답을 만들기 전에 생각한 토큰도 들어 있다. */
   completionTokens: number;
 }
 
@@ -50,13 +51,21 @@ export function estimateUsage(payload: object): Usage {
   };
 }
 
-/** AI 서버 응답에서 토큰 사용량을 읽는다. 없거나 형식이 다르면 undefined. */
+/**
+ * AI 서버 응답에서 토큰 사용량을 읽는다. 없거나 형식이 다르면 undefined.
+ * OpenAI는 생각한 토큰을 completion_tokens에 넣지만 Gemini는 total_tokens에만 넣는다.
+ * 그래서 전체에서 입력을 뺀 값이 더 크면 그 값을 출력으로 센다.
+ */
 export function readUsage(response: unknown): Usage | undefined {
   const usage = (response as { usage?: Record<string, unknown> | null } | null)?.usage;
   const promptTokens = count(usage?.prompt_tokens);
   const completionTokens = count(usage?.completion_tokens);
   if (promptTokens === undefined || completionTokens === undefined) return undefined;
-  return { promptTokens, completionTokens };
+  const totalTokens = count(usage?.total_tokens) ?? 0;
+  return {
+    promptTokens,
+    completionTokens: Math.max(completionTokens, totalTokens - promptTokens),
+  };
 }
 
 const count = (value: unknown): number | undefined =>
